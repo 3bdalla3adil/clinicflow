@@ -193,11 +193,15 @@ export const submitDoctorScheduleSession = onCall(async (request) => {
 /** Clinic admin approves/publishes sessions; only published sessions can drive patient availability. */
 export const transitionDoctorScheduleSession = onCall(async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign-in is required.');
-  const actor = await actorFor(request.auth.uid);
-  if (actor.role !== 'ADMIN') throw new HttpsError('permission-denied', 'Only clinic admins can approve or publish sessions.');
   const clinicId = requiredText(request.data?.clinicId, 'clinicId');
+  const actor = await actorFor(request.auth.uid, clinicId);
   const sessionId = requiredText(request.data?.sessionId, 'sessionId');
   const nextStatus = requiredText(request.data?.status, 'status');
+  const attendanceAction = ['checked_in', 'completed'].includes(nextStatus);
+  if (actor.role !== 'ADMIN' &&
+      !(attendanceAction && ['DOCTOR', 'RECEPTION'].includes(actor.role))) {
+    throw new HttpsError('permission-denied', 'Only clinic admins manage approvals; assigned doctors or reception record attendance.');
+  }
   const reason = String(request.data?.reason ?? '').trim().slice(0, 500);
   if (clinicId !== actor.clinicId) throw new HttpsError('permission-denied', 'Clinic scope mismatch.');
   if (!Object.hasOwn(TRANSITIONS, nextStatus)) throw new HttpsError('invalid-argument', 'Unknown session state.');
@@ -217,11 +221,19 @@ export const transitionDoctorScheduleSession = onCall(async (request) => {
     }
     const doctorId = String(session.doctorId ?? '');
     const doctorRef = clinic.collection('doctors').doc(doctorId);
-    const [doctorSnap, sameDoctorSessions] = await Promise.all([
+    const attendanceRef = clinic.collection('attendance').doc(sessionId);
+    const [doctorSnap, sameDoctorSessions, attendanceSnap] = await Promise.all([
       tx.get(doctorRef),
       tx.get(clinic.collection('schedule_sessions').where('doctorId', '==', doctorId)),
+      tx.get(attendanceRef),
     ]);
     if (!doctorSnap.exists) throw new HttpsError('failed-precondition', 'The assigned doctor record no longer exists.');
+    if (actor.role === 'DOCTOR' && String(session.userId ?? '') !== request.auth!.uid) {
+      throw new HttpsError('permission-denied', 'Doctors can only record attendance for their own sessions.');
+    }
+    if (actor.role === 'RECEPTION' && !attendanceAction) {
+      throw new HttpsError('permission-denied', 'Reception cannot approve, reject or publish doctor sessions.');
+    }
     const localDate = String(session.localDate ?? '');
     const publishedWindows = sameDoctorSessions.docs
       .filter((doc) => String(doc.data().localDate ?? '') === localDate)
@@ -246,6 +258,21 @@ export const transitionDoctorScheduleSession = onCall(async (request) => {
     });
     tx.update(sessionRef, patch);
     tx.set(globalRef, patch, { merge: true });
+    if (nextStatus === 'checked_in') {
+      tx.set(attendanceRef, {
+        clinicId, sessionId, doctorId, userId: String(session.userId ?? ''),
+        status: 'checked_in', checkedInAt: FieldValue.serverTimestamp(),
+        checkedInBy: request.auth!.uid, updatedAt: FieldValue.serverTimestamp(),
+        ...(attendanceSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      }, { merge: true });
+    } else if (nextStatus === 'completed') {
+      tx.set(attendanceRef, {
+        clinicId, sessionId, doctorId, userId: String(session.userId ?? ''),
+        status: 'completed', checkedOutAt: FieldValue.serverTimestamp(),
+        checkedOutBy: request.auth!.uid, updatedAt: FieldValue.serverTimestamp(),
+        ...(attendanceSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      }, { merge: true });
+    }
     tx.set(clinic.collection('audit_logs').doc(), {
       clinicId, entityType: 'schedule_session', entityId: sessionId,
       action: 'status:' + current + '->' + nextStatus, actorId: request.auth!.uid,
