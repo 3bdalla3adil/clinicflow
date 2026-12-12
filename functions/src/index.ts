@@ -12,14 +12,22 @@ const db = getFirestore();
 
 type StaffRole = 'ADMIN' | 'RECEPTION' | 'DOCTOR' | 'ACCOUNTANT' | 'PATIENT';
 
-async function getActor(uid: string): Promise<{ role: StaffRole; clinicId: string }> {
+async function getActor(uid: string, requestedClinicId?: string): Promise<{ role: StaffRole; clinicId: string }> {
   const snap = await db.collection('users').doc(uid).get();
   if (!snap.exists) throw new HttpsError('failed-precondition', 'Your ClinicFlow profile is not provisioned.');
   const data = snap.data()!;
   const role = String(data.roleId ?? data.role ?? 'PATIENT').toUpperCase() as StaffRole;
-  const clinicId = String(data.clinicId ?? '');
-  if (!clinicId) throw new HttpsError('failed-precondition', 'Your account is not assigned to a clinic.');
-  return { role, clinicId };
+  const primaryClinicId = String(data.clinicId ?? '');
+  if (!primaryClinicId) throw new HttpsError('failed-precondition', 'Your account is not assigned to a clinic.');
+  if (requestedClinicId && requestedClinicId !== primaryClinicId) {
+    const membership = await db.collection('clinic_memberships').doc(uid + '_' + requestedClinicId).get();
+    if (!membership.exists || membership.data()?.active !== true ||
+        String(membership.data()?.role ?? '').toUpperCase() !== role) {
+      throw new HttpsError('permission-denied', 'You are not an active member of this clinic.');
+    }
+    return { role, clinicId: requestedClinicId };
+  }
+  return { role, clinicId: primaryClinicId };
 }
 
 function requireRole(role: StaffRole, allowed: StaffRole[]) {
@@ -304,8 +312,8 @@ const TRANSITIONS: Record<string, string[]> = {
 
 export const updateAppointmentStatus = onCall(async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign-in is required.');
-  const actor = await getActor(request.auth.uid);
   const clinicId = required(request.data?.clinicId, 'clinicId');
+  const actor = await getActor(request.auth.uid, clinicId);
   const appointmentId = required(request.data?.appointmentId, 'appointmentId');
   const nextStatus = required(request.data?.status, 'status');
   if (clinicId !== actor.clinicId) throw new HttpsError('permission-denied', 'Clinic scope mismatch.');
@@ -343,9 +351,9 @@ export const updateAppointmentStatus = onCall(async (request) => {
 
 export const saveConsultation = onCall(async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign-in is required.');
-  const actor = await getActor(request.auth.uid);
-  requireRole(actor.role, ['DOCTOR']);
   const clinicId = required(request.data?.clinicId, 'clinicId');
+  const actor = await getActor(request.auth.uid, clinicId);
+  requireRole(actor.role, ['DOCTOR']);
   const appointmentId = required(request.data?.appointmentId, 'appointmentId');
   const notes = required(request.data?.notes, 'notes');
   if (clinicId !== actor.clinicId) throw new HttpsError('permission-denied', 'Clinic scope mismatch.');
