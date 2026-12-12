@@ -4,10 +4,10 @@ export { submitDoctorScheduleSession, transitionDoctorScheduleSession, saveDocto
 export { testOdoo19Connection, queueOdooPatientContactSync, processOdooIntegrationOutbox };
 
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
-import { initializeApp } from 'firebase-admin/app';
+import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 
-initializeApp();
+if (!getApps().length) initializeApp();
 const db = getFirestore();
 
 type StaffRole = 'ADMIN' | 'RECEPTION' | 'DOCTOR' | 'ACCOUNTANT' | 'PATIENT';
