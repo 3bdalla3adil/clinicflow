@@ -24,6 +24,17 @@ function assertTimezone(value: string): void {
   try { new Intl.DateTimeFormat('en', { timeZone: value }).format(); }
   catch { throw new HttpsError('invalid-argument', 'A valid IANA clinic timezone is required.'); }
 }
+function clinicLocalParts(date: Date, timezone: string): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+  return {
+    date: value('year') + '-' + value('month') + '-' + value('day'),
+    time: value('hour') + ':' + value('minute'),
+  };
+}
 function parseInstant(value: string, field: string): Date {
   if (!/(Z|[+-](0\d|1\d|2[0-3]):[0-5]\d)$/.test(value)) {
     throw new HttpsError('invalid-argument', field + ' must include an explicit timezone offset.');
@@ -64,6 +75,7 @@ export const saveDoctorClinicAssignment = onCall(async (request) => {
     if (!linkedUser.exists || String(linkedUser.data()?.roleId ?? linkedUser.data()?.role ?? '').toUpperCase() !== 'DOCTOR') {
       throw new HttpsError('failed-precondition', 'The linked account must have the DOCTOR role.');
     }
+    tx.update(doctorRef, { sessionManaged: true, updatedAt: FieldValue.serverTimestamp() });
     tx.set(assignmentRef, {
       clinicId, doctorId, providerKey: userId, userId,
       status: request.data?.active === false ? 'inactive' : 'active',
@@ -95,6 +107,11 @@ export const submitDoctorScheduleSession = onCall(async (request) => {
   const startAt = parseInstant(startAtText, 'startAt');
   const endAt = parseInstant(endAtText, 'endAt');
   assertTimezone(timezone);
+  const localStart = clinicLocalParts(startAt, timezone);
+  const localEnd = clinicLocalParts(endAt, timezone);
+  if (localStart.date !== localEnd.date || localEnd.time <= localStart.time) {
+    throw new HttpsError('invalid-argument', 'A clinic session must start and end on the same local clinic date.');
+  }
   const duration = endAt.getTime() - startAt.getTime();
   if (clinicId !== actor.clinicId) throw new HttpsError('permission-denied', 'Clinic scope mismatch.');
   if (duration < 15 * 60_000 || duration > 12 * 60 * 60_000 || startAt <= new Date()) {
@@ -142,7 +159,9 @@ export const submitDoctorScheduleSession = onCall(async (request) => {
     const payload = {
       sessionId: sessionRef.id, clinicId, assignmentId, doctorId: String(assignment.doctorId),
       providerKey, userId: String(assignment.userId), roomId: roomId || null,
-      timezone, startAt, endAt, status: 'submitted', version: 1,
+      timezone, startAt, endAt, localDate: localStart.date,
+      startTime: localStart.time, endTime: localEnd.time,
+      status: 'submitted', version: 1,
       serviceIds: Array.isArray(request.data?.serviceIds) ? request.data.serviceIds.filter((v: unknown) => typeof v === 'string').slice(0, 50) : [],
       travelBufferMinutes: Math.max(0, Math.min(240, Number(request.data?.travelBufferMinutes ?? 0))),
       capacity: Math.max(1, Math.min(100, Number.isInteger(request.data?.capacity) ? request.data.capacity : 1)),
@@ -183,12 +202,35 @@ export const transitionDoctorScheduleSession = onCall(async (request) => {
     if (nextStatus === 'published' && current !== 'confirmed') {
       throw new HttpsError('failed-precondition', 'Only a clinic-confirmed session can be published.');
     }
+    const doctorId = String(session.doctorId ?? '');
+    const doctorRef = clinic.collection('doctors').doc(doctorId);
+    const [doctorSnap, sameDoctorSessions] = await Promise.all([
+      tx.get(doctorRef),
+      tx.get(clinic.collection('schedule_sessions').where('doctorId', '==', doctorId)),
+    ]);
+    if (!doctorSnap.exists) throw new HttpsError('failed-precondition', 'The assigned doctor record no longer exists.');
+    const localDate = String(session.localDate ?? '');
+    const publishedWindows = sameDoctorSessions.docs
+      .filter((doc) => String(doc.data().localDate ?? '') === localDate)
+      .flatMap((doc) => {
+        const itemStatus = doc.id === sessionId ? nextStatus : String(doc.data().status ?? '');
+        if (!['published', 'checked_in'].includes(itemStatus)) return [];
+        return [{ startTime: String(doc.data().startTime ?? ''), endTime: String(doc.data().endTime ?? '') }];
+      })
+      .filter((window) => window.startTime && window.endTime)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
     const patch = {
       status: nextStatus, version: Number(session.version ?? 1) + 1,
       reason: reason || null, updatedBy: request.auth!.uid, updatedAt: FieldValue.serverTimestamp(),
       ...(nextStatus === 'confirmed' ? { confirmedBy: request.auth!.uid, confirmedAt: FieldValue.serverTimestamp() } : {}),
       ...(nextStatus === 'published' ? { publishedBy: request.auth!.uid, publishedAt: FieldValue.serverTimestamp() } : {}),
     };
+    // The existing availability callable reads this override. A session-managed doctor has no
+    // bookable weekly fallback: only published (or checked-in) sessions create slots.
+    tx.update(doctorRef, {
+      [`scheduleOverrides.${localDate}`]: publishedWindows,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
     tx.update(sessionRef, patch);
     tx.set(globalRef, patch, { merge: true });
     tx.set(clinic.collection('audit_logs').doc(), {
