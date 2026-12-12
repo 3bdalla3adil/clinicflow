@@ -1,9 +1,13 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
-import { initializeApp } from 'firebase-admin/app';
+import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { buildAvailableSlots, isInsideSchedule } from './scheduling';
+import { submitDoctorScheduleSession, transitionDoctorScheduleSession, saveDoctorClinicAssignment } from './schedule_sessions';
+import { testOdoo19Connection, queueOdooPatientContactSync, processOdooIntegrationOutbox } from './odoo';
+export { submitDoctorScheduleSession, transitionDoctorScheduleSession, saveDoctorClinicAssignment };
+export { testOdoo19Connection, queueOdooPatientContactSync, processOdooIntegrationOutbox };
 
-initializeApp();
+if (!getApps().length) initializeApp();
 const db = getFirestore();
 
 type StaffRole = 'ADMIN' | 'RECEPTION' | 'DOCTOR' | 'ACCOUNTANT' | 'PATIENT';
