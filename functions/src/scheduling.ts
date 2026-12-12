@@ -25,6 +25,14 @@ export function scheduleForDate(
   date: string,
 ): ScheduleWindow[] {
   const override = doctor.scheduleOverrides?.[date];
+  // Session-managed doctors expose only clinic-confirmed, published dated sessions.
+  if (doctor.sessionManaged === true) {
+    if (!Array.isArray(override)) return [];
+    return override.map((entry: Record<string, unknown>) => ({
+      startTime: String(entry.startTime ?? ''),
+      endTime: String(entry.endTime ?? ''),
+    }));
+  }
   if (Array.isArray(override)) {
     return override.map((entry: Record<string, unknown>) => ({
       startTime: String(entry.startTime ?? ''),
