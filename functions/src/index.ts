@@ -558,9 +558,9 @@ export const saveDoctor = onCall(async (request) => {
       const userRef = db.collection('users').doc(userId);
       const userSnap = await tx.get(userRef);
       const userData = userSnap.data();
-      if (!userSnap.exists || String(userData?.clinicId ?? '') !== clinicId ||
+      if (!userSnap.exists ||
           String(userData?.roleId ?? userData?.role ?? '').toUpperCase() !== 'DOCTOR') {
-        throw new HttpsError('failed-precondition', 'Linked account must be a doctor in this clinic.');
+        throw new HttpsError('failed-precondition', 'Linked account must have the DOCTOR role. The clinic assignment creates the additional clinic membership.');
       }
     }
     const existing = await tx.get(doctorRef);
