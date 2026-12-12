@@ -2,6 +2,12 @@
 
 ClinicFlow is a Flutter + Firebase clinic-management MVP for Android and iOS. It uses a single application with clinic-scoped role-based workspaces. It is a development foundation, not a claim of HIPAA compliance or clinical certification.
 
+## Product direction: doctor–clinic–patient coordination
+
+ClinicFlow's core responsibility is to coordinate clinic-confirmed doctor sessions with patient bookings. A proposed doctor schedule is not public availability: the clinic must approve and publish a dated session before patients can book it. Actual attendance is recorded separately through check-in/check-out.
+
+The domain boundaries, schedule lifecycle, conflict rules, Odoo integration architecture, delivery sequence and go-live gates are documented in [ClinicFlow coordination and Odoo integration foundation](docs/clinicflow-coordination-odoo-foundation.md).
+
 ## Current capabilities
 
 - Firebase email/password sign-in and isolated local demo mode.
