@@ -58,8 +58,28 @@ Use an anti-corruption adapter: ClinicFlow's domain model must not depend on Odo
 4. Create invoices and register/reconcile payments in Odoo through explicit accounting workflows. Never treat a mobile-side payment record as an Odoo posted payment.
 5. Send Odoo record references back to ClinicFlow as external mappings, not as primary IDs.
 
+### Implemented first integration slice (Odoo 19)
+
+The current branch includes an initial server-side connector in `functions/src/odoo.ts`:
+
+- `testOdoo19Connection`: ADMIN-only connectivity check against `res.users/context_get`.
+- `queueOdooPatientContactSync`: ADMIN/RECEPTION-only request that validates patient and clinic ownership, then writes a durable outbox event.
+- `processOdooIntegrationOutbox`: scheduled worker that claims jobs transactionally, retries failures with exponential backoff, and writes external mapping records.
+- Patient contacts are upserted in `res.partner` using the stable `ref=CLINICFLOW:PATIENT:{uid}` key. Duplicate matches stop for manual reconciliation rather than creating another contact.
+
+Configure the Firebase Functions secrets before deploying these functions:
+
+```bash
+firebase functions:secrets:set ODOO_BASE_URL
+firebase functions:secrets:set ODOO_DATABASE
+firebase functions:secrets:set ODOO_API_KEY
+```
+
+Use an HTTPS Odoo 19 base URL, the database name when required by the hosting setup, and a dedicated least-privilege Odoo bot user's API key. Never commit or send the key to the Flutter app. Odoo 19 JSON-2 external API access requires an eligible Odoo Custom plan; confirm API entitlement and user model access before enabling it.
+
 ### Transport and reliability
 
+- Odoo 19 uses External JSON-2: `POST /json/2/<model>/<method>` with `Authorization: bearer <API_KEY>`. The connector uses this transport and HTTPS only.
 - Implement Odoo calls only in trusted Cloud Functions using HTTPS.
 - Support the clinic's actual Odoo API version and configured API transport (JSON-2 where available, otherwise the version's supported JSON-RPC/XML-RPC integration). Keep the transport behind an adapter.
 - Store endpoint, database/tenant identifier and API credential in managed secrets/configuration. Do not store credentials in Firestore or return them to clients.
@@ -82,6 +102,18 @@ Events are versioned and contain only the minimum required data:
 - `invoice.status.changed.v1` (Odoo-to-ClinicFlow status update)
 
 Each event includes `eventId`, `occurredAt`, `clinicId`, `aggregateId`, `aggregateVersion`, `eventType` and a schema-versioned payload. Handlers must be idempotent.
+
+## Current scheduling functions
+
+The backend currently exposes:
+
+- `saveDoctorClinicAssignment`: ADMIN-only assignment of a clinic doctor record to a provisioned DOCTOR user.
+- `submitDoctorScheduleSession`: DOCTOR/ADMIN submission of a dated session with explicit timezone-offset timestamps, clinic IANA timezone, optional room, capacity and service references. Cross-clinic provider overlaps and same-clinic room overlaps are checked transactionally.
+- `transitionDoctorScheduleSession`: ADMIN-only state transitions; patient booking availability is intended to consume only `published` sessions.
+
+Sessions are stored in `clinics/{clinicId}/schedule_sessions` and mirrored in the server-owned `doctor_schedule_sessions` index for cross-clinic provider conflict checks. These collections remain client-write-denied by the default Firestore rules.
+
+This is a backend foundation, not yet a complete end-to-end mobile scheduling release: the Flutter doctor/clinic scheduling screens, published-session discovery, booking-to-session enforcement, patient notifications, attendance UX and Odoo appointment/accounting synchronization still need implementation and tests. Do not turn on production booking enforcement until those clients and migration steps are ready.
 
 ## Delivery sequence
 
