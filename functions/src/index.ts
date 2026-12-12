@@ -1,3 +1,8 @@
+import { submitDoctorScheduleSession, transitionDoctorScheduleSession, saveDoctorClinicAssignment } from './scheduling';
+import { testOdoo19Connection, queueOdooPatientContactSync, processOdooIntegrationOutbox } from './odoo';
+export { submitDoctorScheduleSession, transitionDoctorScheduleSession, saveDoctorClinicAssignment };
+export { testOdoo19Connection, queueOdooPatientContactSync, processOdooIntegrationOutbox };
+
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
