@@ -1,5 +1,8 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getApps, initializeApp } from 'firebase-admin/app';
+
+if (!getApps().length) initializeApp();
 
 const db = getFirestore();
 type Role = 'ADMIN' | 'RECEPTION' | 'DOCTOR' | 'ACCOUNTANT' | 'PATIENT';
@@ -29,7 +32,7 @@ function parseInstant(value: string, field: string): Date {
   if (!Number.isFinite(date.getTime())) throw new HttpsError('invalid-argument', field + ' is invalid.');
   return date;
 }
-const ACTIVE = ['submitted', 'confirmed', 'published', 'checked_in'];
+const ACTIVE = ['submitted', 'confirmed', 'published', 'delayed', 'checked_in'];
 const TRANSITIONS: Record<string, string[]> = {
   submitted: ['confirmed', 'rejected', 'cancelled'],
   confirmed: ['published', 'rejected', 'cancelled'],
