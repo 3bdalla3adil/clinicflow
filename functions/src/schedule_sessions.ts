@@ -7,14 +7,22 @@ if (!getApps().length) initializeApp();
 const db = getFirestore();
 type Role = 'ADMIN' | 'RECEPTION' | 'DOCTOR' | 'ACCOUNTANT' | 'PATIENT';
 
-async function actorFor(uid: string): Promise<{ role: Role; clinicId: string }> {
+async function actorFor(uid: string, requestedClinicId?: string): Promise<{ role: Role; clinicId: string }> {
   const snap = await db.collection('users').doc(uid).get();
   if (!snap.exists) throw new HttpsError('failed-precondition', 'ClinicFlow profile is not provisioned.');
   const data = snap.data()!;
   const role = String(data.roleId ?? data.role ?? 'PATIENT').toUpperCase() as Role;
-  const clinicId = String(data.clinicId ?? '');
-  if (!clinicId) throw new HttpsError('failed-precondition', 'Account is not assigned to a clinic.');
-  return { role, clinicId };
+  const primaryClinicId = String(data.clinicId ?? '');
+  if (!primaryClinicId) throw new HttpsError('failed-precondition', 'Account is not assigned to a clinic.');
+  if (requestedClinicId && requestedClinicId !== primaryClinicId) {
+    const membership = await db.collection('clinic_memberships').doc(uid + '_' + requestedClinicId).get();
+    if (!membership.exists || membership.data()?.active !== true ||
+        String(membership.data()?.role ?? '').toUpperCase() !== role) {
+      throw new HttpsError('permission-denied', 'You are not an active member of this clinic.');
+    }
+    return { role, clinicId: requestedClinicId };
+  }
+  return { role, clinicId: primaryClinicId };
 }
 function requiredText(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new HttpsError('invalid-argument', field + ' is required.');
@@ -76,6 +84,11 @@ export const saveDoctorClinicAssignment = onCall(async (request) => {
       throw new HttpsError('failed-precondition', 'The linked account must have the DOCTOR role.');
     }
     tx.update(doctorRef, { sessionManaged: true, updatedAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection('clinic_memberships').doc(userId + '_' + clinicId), {
+      uid: userId, clinicId, role: 'DOCTOR', active: true,
+      source: 'doctor_clinic_assignment', assignmentId: assignmentRef.id,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
     tx.set(assignmentRef, {
       clinicId, doctorId, providerKey: userId, userId,
       status: request.data?.active === false ? 'inactive' : 'active',
@@ -97,9 +110,9 @@ export const saveDoctorClinicAssignment = onCall(async (request) => {
 /** Doctor proposes a dated session. It is not bookable until clinic admin confirms and publishes it. */
 export const submitDoctorScheduleSession = onCall(async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign-in is required.');
-  const actor = await actorFor(request.auth.uid);
-  if (!['ADMIN', 'DOCTOR'].includes(actor.role)) throw new HttpsError('permission-denied', 'Only doctors and clinic admins can submit sessions.');
   const clinicId = requiredText(request.data?.clinicId, 'clinicId');
+  const actor = await actorFor(request.auth.uid, clinicId);
+  if (!['ADMIN', 'DOCTOR'].includes(actor.role)) throw new HttpsError('permission-denied', 'Only doctors and clinic admins can submit sessions.');
   const assignmentId = requiredText(request.data?.assignmentId, 'assignmentId');
   const timezone = requiredText(request.data?.timezone, 'timezone');
   const startAtText = requiredText(request.data?.startAt, 'startAt');
