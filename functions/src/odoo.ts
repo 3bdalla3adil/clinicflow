@@ -158,21 +158,42 @@ export const processOdooIntegrationOutbox = onSchedule({
   secrets: [ODOO_BASE_URL, ODOO_DATABASE, ODOO_API_KEY],
   timeoutSeconds: 120, memory: '256MiB',
 }, async () => {
-  const snapshot = await db.collection('odoo_integration_outbox').where('status', '==', 'pending').limit(25).get();
+  const snapshot = await db.collection('odoo_integration_outbox').limit(100).get();
   for (const doc of snapshot.docs) {
     const event = doc.data();
     const due = event.nextAttemptAt?.toMillis ? event.nextAttemptAt.toMillis() : 0;
-    if (due > Date.now()) continue;
+    const lockUntil = event.lockUntil?.toMillis ? event.lockUntil.toMillis() : 0;
+    if (!['pending', 'processing'].includes(String(event.status)) ||
+        (String(event.status) === 'pending' && due > Date.now()) ||
+        (String(event.status) === 'processing' && lockUntil > Date.now())) continue;
     const attempts = Number(event.attempts ?? 0) + 1;
-    await doc.ref.set({ status: 'processing', attempts, lastAttemptAt: FieldValue.serverTimestamp() }, { merge: true });
+    const claimed = await db.runTransaction(async (tx) => {
+      const latest = await tx.get(doc.ref);
+      if (!latest.exists) return false;
+      const current = latest.data()!;
+      const currentStatus = String(current.status ?? '');
+      const currentDue = current.nextAttemptAt?.toMillis ? current.nextAttemptAt.toMillis() : 0;
+      const currentLock = current.lockUntil?.toMillis ? current.lockUntil.toMillis() : 0;
+      if ((currentStatus !== 'pending' && currentStatus !== 'processing') ||
+          (currentStatus === 'pending' && currentDue > Date.now()) ||
+          (currentStatus === 'processing' && currentLock > Date.now())) return false;
+      tx.update(doc.ref, {
+        status: 'processing', attempts: Number(current.attempts ?? 0) + 1,
+        lockUntil: Timestamp.fromMillis(Date.now() + 3 * 60_000),
+        lastAttemptAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+    if (!claimed) continue;
+    const actualAttempts = attempts;
     try {
       const partnerId = await syncPatientContact(String(event.clinicId), String(event.patientId));
-      await doc.ref.set({ status: 'synced', externalModel: 'res.partner', externalId: partnerId, syncedAt: FieldValue.serverTimestamp(), lastError: null }, { merge: true });
+      await doc.ref.set({ status: 'synced', externalModel: 'res.partner', externalId: partnerId, syncedAt: FieldValue.serverTimestamp(), lastError: null, lockUntil: null }, { merge: true });
     } catch (error) {
-      const terminal = attempts >= 10;
-      const delayMs = Math.min(6 * 60 * 60_000, 60_000 * (2 ** Math.min(attempts - 1, 8)));
+      const terminal = actualAttempts >= 10;
+      const delayMs = Math.min(6 * 60 * 60_000, 60_000 * (2 ** Math.min(actualAttempts - 1, 8)));
       await doc.ref.set({
-        status: terminal ? 'failed' : 'pending',
+        status: terminal ? 'failed' : 'pending', lockUntil: null,
         nextAttemptAt: Timestamp.fromMillis(Date.now() + delayMs),
         lastError: error instanceof Error ? error.message.slice(0, 300) : 'Unknown Odoo synchronization error.',
         failedAt: terminal ? FieldValue.serverTimestamp() : null,
