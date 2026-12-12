@@ -72,3 +72,24 @@ test('booking validation rejects times outside published hours or interval bound
   assert.equal(isInsideSchedule(doctor, '2026-11-01', '09:10', '09:40'), false);
   assert.equal(isInsideSchedule(doctor, '2026-11-01', '10:15', '10:45'), false);
 });
+
+test('session-managed doctors have no weekly fallback before a session is published', () => {
+  assert.deepEqual(scheduleForDate({
+    ...doctor,
+    sessionManaged: true,
+  }, '2026-11-01'), []);
+});
+
+test('session-managed doctors expose only the published date override', () => {
+  const managed = {
+    ...doctor,
+    sessionManaged: true,
+    scheduleOverrides: {
+      '2026-11-01': [{ startTime: '11:00', endTime: '12:00' }],
+    },
+  };
+  assert.deepEqual(scheduleForDate(managed, '2026-11-01'), [
+    { startTime: '11:00', endTime: '12:00' },
+  ]);
+  assert.deepEqual(scheduleForDate(managed, '2026-11-08'), []);
+});
