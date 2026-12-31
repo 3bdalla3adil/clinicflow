@@ -74,9 +74,15 @@ class _GuestStartPageState extends ConsumerState<GuestStartPage> {
       ref.invalidate(appointmentsProvider);
       if (!mounted) return;
       context.go('/dashboard');
-    } catch (e) {
+    } on FirebaseFunctionsException catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Guest access could not be started: $e');
+      setState(() => _error = e.code == 'failed-precondition' && e.message != null
+          ? e.message
+          : 'Guest access could not be started. Check your connection and try again.');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error =
+          'Guest access could not be started. Check your connection and try again.');
     } finally {
       if (mounted) setState(() => _starting = false);
     }

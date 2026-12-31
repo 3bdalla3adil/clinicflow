@@ -38,6 +38,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             _emailController.text.trim(),
             _passwordController.text,
           );
+      // Restart the session stream in case an earlier load error ended it.
+      ref.invalidate(currentUserProvider);
       if (!mounted) return;
       context.go('/dashboard');
     } catch (error) {

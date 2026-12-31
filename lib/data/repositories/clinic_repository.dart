@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -215,24 +217,21 @@ class FirebaseClinicRepository implements ClinicRepository {
 
   @override
   Future<void> startGuestSession(String clinicId) async {
+    // Do not sign out if a later step fails. This may be a returning guest, and
+    // an anonymous account cannot be recovered once signed out. Retrying reuses it.
     final credential = await _auth.signInAnonymously();
-    try {
-      await FirebaseFunctions.instance.httpsCallable('startGuestProfile').call({
-        'clinicId': clinicId,
-      });
-      final user = credential.user;
-      if (user == null) throw StateError('Guest authentication failed.');
-      final doc = await _firestore.collection('users').doc(user.uid).get();
-      final data = doc.data();
-      if (!doc.exists || data == null) {
-        throw StateError('Guest profile could not be initialized.');
-      }
-      _currentUser = AppUser.fromMap(user.uid, data, fallbackEmail: '');
-      _clinicId = clinicId;
-    } catch (_) {
-      await _auth.signOut();
-      rethrow;
+    await FirebaseFunctions.instance.httpsCallable('startGuestProfile').call({
+      'clinicId': clinicId,
+    });
+    final user = credential.user;
+    if (user == null) throw StateError('Guest authentication failed.');
+    final doc = await _firestore.collection('users').doc(user.uid).get();
+    final data = doc.data();
+    if (!doc.exists || data == null) {
+      throw StateError('Guest profile could not be initialized.');
     }
+    _currentUser = AppUser.fromMap(user.uid, data, fallbackEmail: '');
+    _clinicId = clinicId;
   }
 
   @override
@@ -343,14 +342,17 @@ class DemoClinicRepository implements ClinicRepository {
   final List<Appointment> _appointments = [];
   final Map<String, Appointment> _byRequestId = {};
   AppUser? _user;
+  final _userChanges = StreamController<AppUser?>.broadcast();
 
   @override
   AppUser? get currentUser => _user;
 
   @override
-  Stream<AppUser?> watchCurrentUser() async* {
-    yield _user;
-  }
+  Stream<AppUser?> watchCurrentUser() => Stream<AppUser?>.multi((controller) {
+        controller.add(_user);
+        final subscription = _userChanges.stream.listen(controller.add);
+        controller.onCancel = subscription.cancel;
+      });
 
   @override
   Future<void> signIn(String email, String password) async {
@@ -376,6 +378,7 @@ class DemoClinicRepository implements ClinicRepository {
     _appointments
       ..clear()
       ..addAll(DemoData.appointments());
+    _userChanges.add(_user);
   }
 
   @override
@@ -387,6 +390,7 @@ class DemoClinicRepository implements ClinicRepository {
   Future<void> signOut() async {
     _user = null;
     _appointments.clear();
+    _userChanges.add(null);
   }
 
   @override

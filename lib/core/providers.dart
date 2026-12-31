@@ -20,16 +20,30 @@ final currentUserProvider = StreamProvider<AppUser?>(
   (ref) => ref.watch(clinicRepositoryProvider).watchCurrentUser(),
 );
 
-final doctorsProvider = FutureProvider<List<Doctor>>(
-  (ref) => ref.watch(clinicRepositoryProvider).getDoctors(),
-);
+/// Rebuilds the watching provider when the account, role or clinic changes, so
+/// one user's data is never shown to the next.
+bool _watchSession(Ref ref) =>
+    ref.watch(currentUserProvider.select((value) {
+      final user = value.valueOrNull;
+      return user == null ? null : (user.id, user.role, user.clinicId);
+    })) !=
+    null;
 
-final servicesProvider = FutureProvider<List<MedicalService>>(
-  (ref) => ref.watch(clinicRepositoryProvider).getServices(),
-);
-
-final appointmentsProvider = FutureProvider<List<Appointment>>((ref) {
+final doctorsProvider = FutureProvider<List<Doctor>>((ref) async {
   final repository = ref.watch(clinicRepositoryProvider);
+  if (!_watchSession(ref)) return const [];
+  return repository.getDoctors();
+});
+
+final servicesProvider = FutureProvider<List<MedicalService>>((ref) async {
+  final repository = ref.watch(clinicRepositoryProvider);
+  if (!_watchSession(ref)) return const [];
+  return repository.getServices();
+});
+
+final appointmentsProvider = FutureProvider<List<Appointment>>((ref) async {
+  final repository = ref.watch(clinicRepositoryProvider);
+  if (!_watchSession(ref)) return const [];
   final user = repository.currentUser;
   return repository.getAppointments(
     patientId: user?.role == UserRole.patient ? user?.id : null,
