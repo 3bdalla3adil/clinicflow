@@ -48,7 +48,7 @@ Module._load = function (request, ...rest) {
   if (request === 'firebase-functions/v2/https') return { HttpsError, onCall: (handler) => handler };
   return load.call(this, request, ...rest);
 };
-const { createAppointment, updateGuestProfile } = require('../lib/index.js');
+const { createAppointment, recordPayment, updateGuestProfile } = require('../lib/index.js');
 
 const year = new Date().getUTCFullYear() + 1;
 const booking = (over = {}) => ({
@@ -130,4 +130,16 @@ test('a guest who adds a name later updates only their own appointments', async 
   await updateGuestProfile({ auth: { uid: 'p1', token: {} }, data: { name: 'Amina' } });
   const byPatient = Object.fromEntries(appointments().map(([, a]) => [a.patientId, a.patientName]));
   assert.deepEqual(byPatient, { p1: 'Amina', p2: '' });
+});
+
+test('a payment retried with the same ID is recorded once', async () => {
+  store.set('users/r1', { roleId: 'RECEPTION', clinicId: 'c' });
+  const { appointmentId } = await book(booking());
+  const pay = () => recordPayment({
+    auth: { uid: 'r1', token: {} },
+    data: { clinicId: 'c', appointmentId, amount: 35, method: 'cash', paymentId: 'payment-0000-0000-0001' },
+  });
+  await pay();
+  await pay();
+  assert.equal([...store.keys()].filter((k) => k.startsWith('clinics/c/payments/')).length, 1);
 });

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:uuid/uuid.dart';
 
+import '../../core/payment_request_ids.dart';
 import '../../core/providers.dart';
 import '../../data/models/models.dart';
 import '../../data/repositories/clinic_repository.dart';
@@ -10,16 +10,19 @@ import '../../shared/widgets/status_badge.dart';
 class StaffWorkspacePage extends ConsumerWidget {
   const StaffWorkspacePage({super.key});
 
-  Future<void> _run(
+  /// Returns true once the change is confirmed.
+  Future<bool> _run(
     BuildContext context,
     WidgetRef ref,
     Future<void> Function(ClinicRepository repository) action,
   ) async {
     String message = 'Changes saved successfully.';
+    var saved = false;
     final messenger = ScaffoldMessenger.of(context);
     try {
       await action(ref.read(clinicRepositoryProvider));
-      if (!context.mounted) return;
+      saved = true;
+      if (!context.mounted) return saved;
       ref.invalidate(appointmentsProvider);
       ref.invalidate(doctorsProvider);
       ref.invalidate(servicesProvider);
@@ -31,6 +34,7 @@ class StaffWorkspacePage extends ConsumerWidget {
     if (context.mounted) {
       messenger.showSnackBar(SnackBar(content: Text(message)));
     }
+    return saved;
   }
 
   Future<void> _consult(
@@ -161,8 +165,9 @@ class StaffWorkspacePage extends ConsumerWidget {
           );
         }
       } else {
-        final paymentId = const Uuid().v4();
-        await _run(
+        final requestIds = ref.read(paymentRequestIdsProvider);
+        final paymentId = requestIds.idFor(appointment.id, parsed, method);
+        final saved = await _run(
           context,
           ref,
           (repository) => repository.recordPayment(
@@ -172,6 +177,7 @@ class StaffWorkspacePage extends ConsumerWidget {
             method: method,
           ),
         );
+        if (saved) requestIds.confirm(appointment.id, parsed, method);
       }
     }
     amount.dispose();
