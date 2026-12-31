@@ -197,6 +197,12 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       ),
                     ),
                     const SizedBox(height: 16),
+                    TextButton(
+                      onPressed:
+                          _loading ? null : () => context.push('/register'),
+                      child: const Text('Create a patient account'),
+                    ),
+                    const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: _loading ? null : () => context.push('/guest'),
                       icon: const Icon(Icons.person_outline),

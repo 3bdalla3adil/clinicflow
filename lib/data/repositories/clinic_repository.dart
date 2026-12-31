@@ -49,6 +49,13 @@ abstract interface class ClinicRepository {
   Future<void> signOut();
   Future<void> signInAsDemoGuest();
   Future<void> startGuestSession(String clinicId);
+  Future<void> registerPatient({
+    required String clinicId,
+    required String name,
+    required String phone,
+    required String email,
+    required String password,
+  });
   Future<List<Doctor>> getDoctors();
   Future<List<MedicalService>> getServices();
   Future<List<Appointment>> getAppointments({String? patientId});
@@ -269,6 +276,31 @@ class FirebaseClinicRepository implements ClinicRepository {
     }
     _currentUser = AppUser.fromMap(user.uid, data, fallbackEmail: '');
     _clinicId = clinicId;
+  }
+
+  /// A new patient is a guest session that is immediately given a name and a
+  /// password, so registration uses the same server checks and can be retried.
+  @override
+  Future<void> registerPatient({
+    required String clinicId,
+    required String name,
+    required String phone,
+    required String email,
+    required String password,
+  }) async {
+    final address = email.trim().toLowerCase();
+    final current = _auth.currentUser;
+    // An earlier attempt may have linked the password and then lost the reply.
+    final alreadyLinked = current != null &&
+        !current.isAnonymous &&
+        current.email?.toLowerCase() == address;
+    if (!alreadyLinked) {
+      await startGuestSession(clinicId);
+      await FirebaseFunctions.instance
+          .httpsCallable('updateGuestProfile')
+          .call({'name': name.trim(), 'phone': phone.trim(), 'email': address});
+    }
+    await linkGuestAccount(address, password);
   }
 
   @override
@@ -626,6 +658,17 @@ class DemoClinicRepository implements ClinicRepository {
   @override
   Future<void> startGuestSession(String clinicId) async {
     throw UnsupportedError('Choose Try Demo for the offline sample environment.');
+  }
+
+  @override
+  Future<void> registerPatient({
+    required String clinicId,
+    required String name,
+    required String phone,
+    required String email,
+    required String password,
+  }) async {
+    throw UnsupportedError('Registration is unavailable in demo mode.');
   }
 
   @override

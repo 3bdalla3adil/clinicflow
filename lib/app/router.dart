@@ -13,6 +13,7 @@ final routerProvider=Provider<GoRouter>((ref)=>GoRouter(initialLocation:'/',rout
  GoRoute(path:'/',builder:(_,__)=>const SessionGate()),
  GoRoute(path:'/login',builder:(_,__)=>const LoginPage()),
  GoRoute(path:'/guest',builder:(_,__)=>const GuestStartPage()),
+ GoRoute(path:'/register',builder:(_,__)=>const GuestStartPage(register:true)),
  GoRoute(path:'/dashboard',builder:(_,__)=>const DashboardPage()),
  GoRoute(path:'/appointments',builder:(_,__)=>const AppointmentsPage()),
  GoRoute(path:'/book',builder:(_,__)=>const BookingPage()),

@@ -9,7 +9,8 @@
     "build": "tsc",
     "deploy": "npm run build && firebase deploy --only functions",
     "test:rules": "node --test test/firestore.rules.test.cjs",
-    "test:booking": "node --test test/booking.test.cjs"
+    "test:booking": "node --test test/booking.test.cjs",
+    "test:e2e": "node --test test/e2e.test.cjs"
   },
   "dependencies": {
     "firebase-admin": "^12.7.0",
