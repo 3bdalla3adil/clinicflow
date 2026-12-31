@@ -5,6 +5,23 @@ import 'package:cloud_functions/cloud_functions.dart';
 import '../models/models.dart';
 import 'demo_data.dart';
 
+/// The requested time is already taken; the user needs to pick another one.
+class SlotConflictException implements Exception {
+  const SlotConflictException();
+}
+
+/// The server's answer never arrived, so the booking may or may not exist.
+/// Retrying with the same request ID is safe.
+class BookingUnconfirmedException implements Exception {
+  const BookingUnconfirmedException();
+}
+
+/// The server refused the booking; [message] is safe to show to the user.
+class BookingRejectedException implements Exception {
+  const BookingRejectedException(this.message);
+  final String message;
+}
+
 abstract interface class ClinicRepository {
   Stream<AppUser?> watchCurrentUser();
   AppUser? get currentUser;
@@ -22,6 +39,7 @@ abstract interface class ClinicRepository {
     required MedicalService service,
     required DateTime date,
     required String startTime,
+    required String requestId,
   });
 }
 
@@ -249,6 +267,7 @@ class FirebaseClinicRepository implements ClinicRepository {
     required MedicalService service,
     required DateTime date,
     required String startTime,
+    required String requestId,
   }) async {
     final u = _currentUser;
     if (u == null) {
@@ -271,17 +290,37 @@ class FirebaseClinicRepository implements ClinicRepository {
     final datePart = '${date.year.toString().padLeft(4, '0')}-'
         '${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
-    final result = await FirebaseFunctions.instance
-        .httpsCallable('createAppointment')
-        .call<Map<String, dynamic>>({
-      'clinicId': u.clinicId,
-      'patientId': u.id,
-      'doctorId': doctor.id,
-      'serviceId': service.id,
-      'appointmentDate': datePart,
-      'startTime': startTime,
-      'endTime': formatMinutes(endMinutes),
-    });
+    final HttpsCallableResult<Map<String, dynamic>> result;
+    try {
+      result = await FirebaseFunctions.instance
+          .httpsCallable(
+            'createAppointment',
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+          )
+          .call<Map<String, dynamic>>({
+        'clinicId': u.clinicId,
+        'patientId': u.id,
+        'doctorId': doctor.id,
+        'serviceId': service.id,
+        'appointmentDate': datePart,
+        'startTime': startTime,
+        'endTime': formatMinutes(endMinutes),
+        'requestId': requestId,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      switch (e.code) {
+        case 'already-exists':
+          throw const SlotConflictException();
+        case 'invalid-argument' ||
+              'failed-precondition' ||
+              'permission-denied' ||
+              'not-found' ||
+              'unauthenticated':
+          throw BookingRejectedException(e.message ?? 'The booking was refused.');
+        default:
+          throw const BookingUnconfirmedException();
+      }
+    }
     final id = result.data['appointmentId'] as String?;
     if (id == null || id.isEmpty) {
       throw StateError('The booking service did not return an appointment ID.');
@@ -302,6 +341,7 @@ class FirebaseClinicRepository implements ClinicRepository {
 
 class DemoClinicRepository implements ClinicRepository {
   final List<Appointment> _appointments = [];
+  final Map<String, Appointment> _byRequestId = {};
   AppUser? _user;
 
   @override
@@ -332,6 +372,7 @@ class DemoClinicRepository implements ClinicRepository {
   @override
   Future<void> signInAsDemoGuest() async {
     _user = DemoData.user;
+    _byRequestId.clear();
     _appointments
       ..clear()
       ..addAll(DemoData.appointments());
@@ -364,8 +405,28 @@ class DemoClinicRepository implements ClinicRepository {
     required MedicalService service,
     required DateTime date,
     required String startTime,
+    required String requestId,
   }) async {
     if (_user == null) throw StateError('Enter demo mode first.');
+    final previous = _byRequestId[requestId];
+    if (previous != null) return previous;
+
+    int minutes(String time) {
+      final parts = time.split(':');
+      return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+    }
+
+    final start = minutes(startTime);
+    final taken = _appointments.any((a) =>
+        a.doctor.id == doctor.id &&
+        a.status != AppointmentStatus.cancelled &&
+        a.date.year == date.year &&
+        a.date.month == date.month &&
+        a.date.day == date.day &&
+        start < minutes(a.startTime) + a.doctor.durationMinutes &&
+        minutes(a.startTime) < start + doctor.durationMinutes);
+    if (taken) throw const SlotConflictException();
+
     final datePart = date.toIso8601String().substring(0, 10).replaceAll('-', '');
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final appointment = Appointment(
@@ -378,6 +439,7 @@ class DemoClinicRepository implements ClinicRepository {
       status: AppointmentStatus.scheduled,
     );
     _appointments.add(appointment);
+    _byRequestId[requestId] = appointment;
     return appointment;
   }
 }

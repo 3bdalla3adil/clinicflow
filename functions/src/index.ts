@@ -54,6 +54,24 @@ function assertAssignedDoctor(actor: { role: StaffRole; clinicId: string }, acto
   }
 }
 
+/** Current date and minute-of-day on the clinic's wall clock. */
+function clinicNow(timeZone: unknown): { date: string; minute: number } {
+  // Without a usable timezone, assume the westernmost one so that a valid future
+  // booking is never rejected. Set `timezone` on each clinic for an exact check.
+  const format = (zone: string) => new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date());
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = format(typeof timeZone === 'string' && timeZone ? timeZone : 'Etc/GMT+12');
+  } catch {
+    parts = format('Etc/GMT+12');
+  }
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '00';
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, minute: Number(get('hour')) * 60 + Number(get('minute')) };
+}
+
 /** All bookings go through this transaction; clients cannot self-assign a clinic or patient. */
 export const createAppointment = onCall(async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign-in is required.');
@@ -64,7 +82,11 @@ export const createAppointment = onCall(async (request) => {
   const serviceId = required(request.data?.serviceId, 'serviceId');
   const appointmentDate = required(request.data?.appointmentDate, 'appointmentDate');
   const startTime = required(request.data?.startTime, 'startTime');
-  const endTime = required(request.data?.endTime, 'endTime');
+  // Optional so that app builds released before this change keep working.
+  const requestId = String(request.data?.requestId ?? '');
+  if (requestId && !/^[A-Za-z0-9-]{20,64}$/.test(requestId)) {
+    throw new HttpsError('invalid-argument', 'Booking request ID is invalid.');
+  }
 
   if (clinicId !== actor.clinicId) throw new HttpsError('permission-denied', 'Clinic scope mismatch.');
   if (actor.role === 'PATIENT' && patientId !== request.auth.uid) {
@@ -72,11 +94,8 @@ export const createAppointment = onCall(async (request) => {
   }
   requireRole(actor.role, ['ADMIN', 'RECEPTION', 'PATIENT']);
   if (!isValidCalendarDate(appointmentDate) ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) ||
-      timeToMinutes(endTime) <= timeToMinutes(startTime) ||
-      timeToMinutes(endTime) - timeToMinutes(startTime) > 480) {
-    throw new HttpsError('invalid-argument', 'Date or appointment time is invalid (maximum duration is 8 hours).');
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+    throw new HttpsError('invalid-argument', 'Date or appointment time is invalid.');
   }
 
   const clinic = db.collection('clinics').doc(clinicId);
@@ -87,19 +106,33 @@ export const createAppointment = onCall(async (request) => {
   const slotKey = `${doctorId}_${appointmentDate}_${startTime.replace(':', '')}`;
   const userRef = db.collection('users').doc(patientId);
   const startMinute = timeToMinutes(startTime);
-  const endMinute = timeToMinutes(endTime);
-  // One lock per minute prevents concurrent bookings with different but overlapping start times.
-  const slotRefs = Array.from({ length: endMinute - startMinute }, (_, offset) => {
-    const minute = startMinute + offset;
-    const minuteKey = `${String(Math.floor(minute / 60)).padStart(2, '0')}${String(minute % 60).padStart(2, '0')}`;
-    return clinic.collection('appointment_slots').doc(`${doctorId}_${appointmentDate}_${minuteKey}`);
-  });
+  // Scoped to the caller, so one user can never replay another user's request.
+  const requestRef = requestId
+    ? clinic.collection('booking_requests').doc(`${request.auth.uid}_${requestId}`)
+    : null;
+  const fingerprint = [patientId, doctorId, serviceId, appointmentDate, startTime].join('|');
+  const activeStatuses = new Set(['scheduled', 'checkedIn', 'inConsultation']);
 
-  await db.runTransaction(async (tx) => {
-    const [doctorSnap, serviceSnap, patientSnap, existingAppointments, ...slotSnaps] = await Promise.all([
-      tx.get(doctorRef), tx.get(serviceRef), tx.get(userRef),
+  const appointmentId = await db.runTransaction(async (tx) => {
+    // A retry of a request that already succeeded gets the original result back.
+    if (requestRef) {
+      const previous = await tx.get(requestRef);
+      if (previous.exists) {
+        if (previous.data()?.fingerprint !== fingerprint) {
+          throw new HttpsError('invalid-argument', 'This booking request ID was already used.');
+        }
+        const originalId = String(previous.data()?.appointmentId);
+        const original = await tx.get(appointments.doc(originalId));
+        if (!original.exists || !activeStatuses.has(String(original.data()?.status))) {
+          throw new HttpsError('failed-precondition', 'This booking is no longer active. Check your appointments.');
+        }
+        return originalId;
+      }
+    }
+
+    const [clinicSnap, doctorSnap, serviceSnap, patientSnap, existingAppointments] = await Promise.all([
+      tx.get(clinic), tx.get(doctorRef), tx.get(serviceRef), tx.get(userRef),
       tx.get(appointments.where('doctorId', '==', doctorId).where('appointmentDate', '==', appointmentDate)),
-      ...slotRefs.map((ref) => tx.get(ref)),
     ]);
     if (!doctorSnap.exists) throw new HttpsError('not-found', 'Doctor was not found in this clinic.');
     if (!serviceSnap.exists) throw new HttpsError('not-found', 'Service was not found in this clinic.');
@@ -110,7 +143,31 @@ export const createAppointment = onCall(async (request) => {
       throw new HttpsError('permission-denied', 'The selected patient is not registered with this clinic.');
     }
 
-    const activeStatuses = new Set(['scheduled', 'checkedIn', 'inConsultation']);
+    if (doctorSnap.data()!.active === false) {
+      throw new HttpsError('failed-precondition', 'This doctor is not accepting bookings.');
+    }
+    if (serviceSnap.data()!.active === false) {
+      throw new HttpsError('failed-precondition', 'This service is not available.');
+    }
+    const now = clinicNow(clinicSnap.data()?.timezone);
+    if (appointmentDate < now.date || (appointmentDate === now.date && startMinute <= now.minute)) {
+      throw new HttpsError('failed-precondition', 'That time has already passed. Choose a later one.');
+    }
+
+    // The doctor's record decides the length of the visit, not the client.
+    const duration = Number(doctorSnap.data()!.durationMinutes ?? 30);
+    const endMinute = startMinute + duration;
+    if (!Number.isInteger(duration) || duration < 5 || duration > 480 || endMinute >= 24 * 60) {
+      throw new HttpsError('failed-precondition', 'This visit cannot be scheduled at that time.');
+    }
+    const toTime = (minute: number) =>
+      `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+    const endTime = toTime(endMinute);
+    // One lock per minute prevents concurrent bookings with different but overlapping start times.
+    const slotRefs = Array.from({ length: duration }, (_, offset) => clinic.collection('appointment_slots')
+      .doc(`${doctorId}_${appointmentDate}_${toTime(startMinute + offset).replace(':', '')}`));
+    const slotSnaps = await Promise.all(slotRefs.map((ref) => tx.get(ref)));
+
     for (const existing of existingAppointments.docs) {
       const data = existing.data();
       if (!activeStatuses.has(String(data.status ?? 'scheduled'))) continue;
@@ -156,8 +213,12 @@ export const createAppointment = onCall(async (request) => {
       clinicId, entityType: 'appointment', entityId: appointmentRef.id, action: 'created',
       actorId: request.auth!.uid, timestamp: FieldValue.serverTimestamp(),
     });
+    if (requestRef) {
+      tx.set(requestRef, { fingerprint, appointmentId: appointmentRef.id, createdAt: FieldValue.serverTimestamp() });
+    }
+    return appointmentRef.id;
   });
-  return { appointmentId: appointmentRef.id };
+  return { appointmentId };
 });
 
 const TRANSITIONS: Record<string, string[]> = {
