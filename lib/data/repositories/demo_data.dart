@@ -40,14 +40,14 @@ class DemoData {
         DateTime(today.year, today.month, today.day + offset);
 
     return [
-      Appointment(id: 'DEMO-APT-001', number: 'APT-DEMO-001', doctor: doctors[0], service: services[0], date: date(0), startTime: '09:00', status: AppointmentStatus.completed),
-      Appointment(id: 'DEMO-APT-002', number: 'APT-DEMO-002', doctor: doctors[1], service: services[1], date: date(0), startTime: '11:30', status: AppointmentStatus.scheduled),
-      Appointment(id: 'DEMO-APT-003', number: 'APT-DEMO-003', doctor: doctors[2], service: services[2], date: date(0), startTime: '14:00', status: AppointmentStatus.scheduled),
-      Appointment(id: 'DEMO-APT-004', number: 'APT-DEMO-004', doctor: doctors[3], service: services[3], date: date(1), startTime: '10:00', status: AppointmentStatus.scheduled),
-      Appointment(id: 'DEMO-APT-005', number: 'APT-DEMO-005', doctor: doctors[4], service: services[4], date: date(2), startTime: '15:30', status: AppointmentStatus.scheduled),
-      Appointment(id: 'DEMO-APT-006', number: 'APT-DEMO-006', doctor: doctors[5], service: services[5], date: date(3), startTime: '08:30', status: AppointmentStatus.scheduled),
-      Appointment(id: 'DEMO-APT-007', number: 'APT-DEMO-007', doctor: doctors[0], service: services[0], date: date(-1), startTime: '16:00', status: AppointmentStatus.cancelled),
-      Appointment(id: 'DEMO-APT-008', number: 'APT-DEMO-008', doctor: doctors[2], service: services[2], date: date(5), startTime: '13:00', status: AppointmentStatus.scheduled),
+      Appointment(id: 'DEMO-APT-001', number: 'APT-DEMO-001', doctor: doctors[0], service: services[0], date: date(0), startTime: '09:00', status: AppointmentStatus.completed, patientName: 'Amina Yousif'),
+      Appointment(id: 'DEMO-APT-002', number: 'APT-DEMO-002', doctor: doctors[1], service: services[1], date: date(0), startTime: '11:30', status: AppointmentStatus.scheduled, patientName: 'Tariq Salih'),
+      Appointment(id: 'DEMO-APT-003', number: 'APT-DEMO-003', doctor: doctors[2], service: services[2], date: date(0), startTime: '14:00', status: AppointmentStatus.scheduled, patientName: 'Mona Idris'),
+      Appointment(id: 'DEMO-APT-004', number: 'APT-DEMO-004', doctor: doctors[3], service: services[3], date: date(1), startTime: '10:00', status: AppointmentStatus.scheduled, patientName: 'Yasir Adam'),
+      Appointment(id: 'DEMO-APT-005', number: 'APT-DEMO-005', doctor: doctors[4], service: services[4], date: date(2), startTime: '15:30', status: AppointmentStatus.scheduled, patientName: 'Rania Osman'),
+      Appointment(id: 'DEMO-APT-006', number: 'APT-DEMO-006', doctor: doctors[5], service: services[5], date: date(3), startTime: '08:30', status: AppointmentStatus.scheduled, patientName: 'Khalid Nour'),
+      Appointment(id: 'DEMO-APT-007', number: 'APT-DEMO-007', doctor: doctors[0], service: services[0], date: date(-1), startTime: '16:00', status: AppointmentStatus.cancelled, patientName: 'Salma Bashir'),
+      Appointment(id: 'DEMO-APT-008', number: 'APT-DEMO-008', doctor: doctors[2], service: services[2], date: date(5), startTime: '13:00', status: AppointmentStatus.scheduled, patientName: 'Hassan Eltayeb'),
     ];
   }
 }

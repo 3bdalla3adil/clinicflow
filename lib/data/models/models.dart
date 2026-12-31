@@ -45,8 +45,8 @@ class MedicalService {
 }
 
 class Appointment {
-  const Appointment({required this.id,required this.number,required this.doctor,required this.service,required this.date,required this.startTime,required this.status});
-  final String id,number,startTime; final Doctor doctor; final MedicalService service; final DateTime date; final AppointmentStatus status;
+  const Appointment({required this.id,required this.number,required this.doctor,required this.service,required this.date,required this.startTime,required this.status,this.patientName=''});
+  final String id,number,startTime,patientName; final Doctor doctor; final MedicalService service; final DateTime date; final AppointmentStatus status;
   factory Appointment.fromDocument(QueryDocumentSnapshot<Map<String,dynamic>> doc){
     final d=doc.data();
     return Appointment(
@@ -55,6 +55,7 @@ class Appointment {
       service:MedicalService.fromMap((d['serviceId'] as String?)??'',(d['service'] as Map<String,dynamic>?)??{}),
       date:(d['date'] as Timestamp?)?.toDate()??DateTime.now(),
       startTime:(d['startTime'] as String?)??'',
+      patientName:(d['patientName'] as String?)??'',
       status:AppointmentStatus.values.firstWhere((s)=>s.name==d['status'],orElse:()=>AppointmentStatus.scheduled),
     );
   }

@@ -344,6 +344,21 @@ class StaffWorkspacePage extends ConsumerWidget {
     }
 
     final isPatient = user.role == UserRole.patient;
+    // The security rules do not let accountants read appointments.
+    if (user.role == UserRole.accountant) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Accountant workspace')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'A billing view for accountants is not available yet.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(isPatient ? 'My appointments' : '${user.role.name[0].toUpperCase()}${user.role.name.substring(1)} workspace'),
@@ -367,7 +382,17 @@ class StaffWorkspacePage extends ConsumerWidget {
         ),
         data: (appointments) {
           if (appointments.isEmpty) {
-            return const Center(child: Text('No appointments found.'));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  user.role == UserRole.doctor
+                      ? 'No appointments found. If you expect some, ask an administrator to link your account to your doctor profile.'
+                      : 'No appointments found.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            );
           }
           return ListView.separated(
             padding: const EdgeInsets.all(16),
@@ -427,6 +452,10 @@ class StaffWorkspacePage extends ConsumerWidget {
                         StatusBadge(appointment.status),
                       ]),
                       const SizedBox(height: 8),
+                      if (!isPatient)
+                        Text(
+                          'Patient: ${appointment.patientName.isEmpty ? 'Name not recorded' : appointment.patientName}',
+                        ),
                       Text('Doctor: ${appointment.doctor.name}'),
                       Text('Date: ${appointment.date.day.toString().padLeft(2, '0')}/${appointment.date.month.toString().padLeft(2, '0')}/${appointment.date.year} · ${appointment.startTime}'),
                       Text('Reference: ${appointment.number}'),

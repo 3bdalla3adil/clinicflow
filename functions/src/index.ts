@@ -202,6 +202,8 @@ export const createAppointment = onCall(async (request) => {
       appointmentId: appointmentRef.id,
       number: `APT-${appointmentDate.replaceAll('-', '')}-${appointmentRef.id.slice(0, 6).toUpperCase()}`,
       clinicId, patientId, doctorId, serviceId, doctor, service,
+      // Name only: staff need to identify the patient, not contact details.
+      patientName: String(patientData.name ?? ''),
       date, appointmentDate, startTime, endTime, slotKey,
       status: 'scheduled', source: 'mobile', createdBy: request.auth!.uid,
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
@@ -416,6 +418,15 @@ export const updateGuestProfile = onCall(async (request) => {
     profileComplete: phone.length > 0 || email.length > 0,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  // Guests often book before giving a name, so refresh the copy on their
+  // appointments. Saving again repeats this safely if it fails part way.
+  const booked = await db.collection('clinics').doc(String(user.clinicId))
+    .collection('appointments').where('patientId', '==', uid).get();
+  for (let i = 0; i < booked.docs.length; i += 400) {
+    const batch = db.batch();
+    booked.docs.slice(i, i + 400).forEach((doc) => batch.update(doc.ref, { patientName: name }));
+    await batch.commit();
+  }
   return { ok: true };
 });
 

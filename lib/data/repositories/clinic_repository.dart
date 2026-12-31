@@ -24,6 +24,16 @@ class BookingRejectedException implements Exception {
   final String message;
 }
 
+/// Mirrors `isAssignedDoctor` in the security rules and Cloud Functions.
+bool isLinkedDoctorRecord(
+  String doctorId,
+  Map<String, dynamic> data,
+  String uid,
+) =>
+    doctorId == uid ||
+    const ['userId', 'uid', 'authUid', 'userUid']
+        .any((field) => data[field] == uid);
+
 abstract interface class ClinicRepository {
   Stream<AppUser?> watchCurrentUser();
   AppUser? get currentUser;
@@ -252,12 +262,38 @@ class FirebaseClinicRepository implements ClinicRepository {
 
   @override
   Future<List<Appointment>> getAppointments({String? patientId}) async {
+    final current = _currentUser;
+    if (current?.role == UserRole.doctor) {
+      return _getAssignedAppointments(current!.id);
+    }
     Query<Map<String, dynamic>> q = _collection('appointments');
     if (patientId != null) {
       q = q.where('patientId', isEqualTo: patientId);
     }
     final snapshot = await q.orderBy('date').get();
     return snapshot.docs.map(Appointment.fromDocument).toList();
+  }
+
+  /// Security rules are not filters: a doctor's query is rejected unless it can
+  /// only return that doctor's appointments, so ask for each linked record.
+  Future<List<Appointment>> _getAssignedAppointments(String uid) async {
+    final doctors = await _collection('doctors').get();
+    final ids = <String>{
+      uid,
+      for (final doc in doctors.docs)
+        if (isLinkedDoctorRecord(doc.id, doc.data(), uid)) doc.id,
+    };
+    final snapshots = await Future.wait(ids.map(
+      (id) => _collection('appointments').where('doctorId', isEqualTo: id).get(),
+    ));
+    // Sorted here so that no new composite index is needed.
+    return [
+      for (final snapshot in snapshots)
+        ...snapshot.docs.map(Appointment.fromDocument),
+    ]..sort((a, b) {
+        final byDate = a.date.compareTo(b.date);
+        return byDate != 0 ? byDate : a.startTime.compareTo(b.startTime);
+      });
   }
 
   @override
@@ -441,6 +477,7 @@ class DemoClinicRepository implements ClinicRepository {
       date: date,
       startTime: startTime,
       status: AppointmentStatus.scheduled,
+      patientName: _user!.name,
     );
     _appointments.add(appointment);
     _byRequestId[requestId] = appointment;

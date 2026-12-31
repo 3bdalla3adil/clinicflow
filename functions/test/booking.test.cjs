@@ -6,15 +6,23 @@ const Module = require('node:module');
 
 const store = new Map();
 let auto = 0;
-const snap = (p) => ({ id: p.split('/').pop(), exists: store.has(p), data: () => store.get(p) });
+const snap = (p) => ({ id: p.split('/').pop(), ref: ref(p), exists: store.has(p), data: () => store.get(p) });
 const col = (path, filters = []) => ({
   path,
   filters,
   isQuery: true,
+  get: async () => tx.get(col(path, filters)),
   where: (field, _op, value) => col(path, [...filters, [field, value]]),
   doc: (id) => ref(`${path}/${id ?? `auto${String(++auto).padStart(20, '0')}`}`),
 });
-const ref = (path) => ({ path, id: path.split('/').pop(), get: async () => snap(path), collection: (n) => col(`${path}/${n}`) });
+const update = (r, data) => store.set(r.path, { ...store.get(r.path), ...data });
+const ref = (path) => ({
+  path,
+  id: path.split('/').pop(),
+  get: async () => snap(path),
+  update: async (data) => update({ path }, data),
+  collection: (n) => col(`${path}/${n}`),
+});
 const tx = {
   get: async (r) => (r.isQuery
     ? { docs: [...store.keys()]
@@ -24,7 +32,11 @@ const tx = {
     : snap(r.path)),
   set: (r, data) => store.set(r.path, data),
 };
-const db = { collection: (n) => col(n), runTransaction: async (fn) => fn(tx) };
+const db = {
+  collection: (n) => col(n),
+  runTransaction: async (fn) => fn(tx),
+  batch: () => ({ update, commit: async () => {} }),
+};
 class HttpsError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
@@ -36,7 +48,7 @@ Module._load = function (request, ...rest) {
   if (request === 'firebase-functions/v2/https') return { HttpsError, onCall: (handler) => handler };
   return load.call(this, request, ...rest);
 };
-const { createAppointment } = require('../lib/index.js');
+const { createAppointment, updateGuestProfile } = require('../lib/index.js');
 
 const year = new Date().getUTCFullYear() + 1;
 const booking = (over = {}) => ({
@@ -101,4 +113,21 @@ test('inactive doctors and services are rejected', async () => {
 test('older app builds without a request ID can still book', async () => {
   await book(booking({ requestId: undefined, endTime: '10:30' }));
   assert.equal(appointments().length, 1);
+});
+
+test('the appointment stores the patient name and no contact details', async () => {
+  store.set('users/p1', { roleId: 'PATIENT', clinicId: 'c', name: 'Amina', phone: '0912', email: 'a@x.org' });
+  await book(booking());
+  const [[, saved]] = appointments();
+  assert.equal(saved.patientName, 'Amina');
+  assert.equal(saved.phone, undefined);
+  assert.equal(saved.email, undefined);
+});
+
+test('a guest who adds a name later updates only their own appointments', async () => {
+  await book(booking());
+  await book(booking({ patientId: 'p2', startTime: '11:00', requestId: 'request-0000-0000-0002' }), 'p2');
+  await updateGuestProfile({ auth: { uid: 'p1', token: {} }, data: { name: 'Amina' } });
+  const byPatient = Object.fromEntries(appointments().map(([, a]) => [a.patientId, a.patientName]));
+  assert.deepEqual(byPatient, { p1: 'Amina', p2: '' });
 });
