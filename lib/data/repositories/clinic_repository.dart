@@ -34,6 +34,12 @@ bool isLinkedDoctorRecord(
     const ['userId', 'uid', 'authUid', 'userUid']
         .any((field) => data[field] == uid);
 
+/// A staff action was refused; [message] is safe to show to the user.
+class ClinicActionException implements Exception {
+  const ClinicActionException(this.message);
+  final String message;
+}
+
 abstract interface class ClinicRepository {
   Stream<AppUser?> watchCurrentUser();
   AppUser? get currentUser;
@@ -53,6 +59,27 @@ abstract interface class ClinicRepository {
     required String startTime,
     required String requestId,
   });
+  Future<void> updateAppointmentStatus(
+    String appointmentId,
+    AppointmentStatus status,
+  );
+  Future<void> saveConsultation({
+    required String appointmentId,
+    required String notes,
+    required String diagnosis,
+  });
+  Future<void> recordPayment({
+    required String appointmentId,
+    required String paymentId,
+    required double amount,
+    required String method,
+  });
+  Future<void> addDoctor({
+    required String name,
+    required String specialty,
+    required int durationMinutes,
+  });
+  Future<void> addService({required String name, required double price});
 }
 
 class FirebaseClinicRepository implements ClinicRepository {
@@ -372,11 +399,183 @@ class FirebaseClinicRepository implements ClinicRepository {
       status: AppointmentStatus.scheduled,
     );
   }
+
+  Future<void> _staffCall(String name, Map<String, dynamic> data) async {
+    final user = _currentUser;
+    if (user == null) throw StateError('Sign in required.');
+    try {
+      await FirebaseFunctions.instance
+          .httpsCallable(name)
+          .call({'clinicId': user.clinicId, ...data});
+    } on FirebaseFunctionsException catch (e) {
+      throw ClinicActionException(e.message ?? 'The operation was rejected.');
+    }
+  }
+
+  @override
+  Future<void> updateAppointmentStatus(
+    String appointmentId,
+    AppointmentStatus status,
+  ) =>
+      _staffCall('updateAppointmentStatus', {
+        'appointmentId': appointmentId,
+        'status': status.name,
+      });
+
+  @override
+  Future<void> saveConsultation({
+    required String appointmentId,
+    required String notes,
+    required String diagnosis,
+  }) =>
+      _staffCall('saveConsultation', {
+        'appointmentId': appointmentId,
+        'notes': notes,
+        'diagnosis': diagnosis,
+      });
+
+  @override
+  Future<void> recordPayment({
+    required String appointmentId,
+    required String paymentId,
+    required double amount,
+    required String method,
+  }) =>
+      _staffCall('recordPayment', {
+        'appointmentId': appointmentId,
+        'paymentId': paymentId,
+        'amount': amount,
+        'method': method,
+      });
+
+  @override
+  Future<void> addDoctor({
+    required String name,
+    required String specialty,
+    required int durationMinutes,
+  }) =>
+      _staffCall('saveDoctor', {
+        'name': name,
+        'specialty': specialty,
+        'durationMinutes': durationMinutes,
+      });
+
+  @override
+  Future<void> addService({required String name, required double price}) =>
+      _staffCall('saveMedicalService', {'name': name, 'price': price});
 }
 
 class DemoClinicRepository implements ClinicRepository {
   final List<Appointment> _appointments = [];
   final Map<String, Appointment> _byRequestId = {};
+  final List<Doctor> _doctors = [...DemoData.doctors];
+  final List<MedicalService> _services = [...DemoData.services];
+  final Set<String> _paymentIds = {};
+
+  // Same transitions as the Cloud Function.
+  static const _transitions = {
+    AppointmentStatus.scheduled: {
+      AppointmentStatus.checkedIn,
+      AppointmentStatus.cancelled,
+      AppointmentStatus.noShow,
+    },
+    AppointmentStatus.checkedIn: {
+      AppointmentStatus.inConsultation,
+      AppointmentStatus.cancelled,
+    },
+    AppointmentStatus.inConsultation: {AppointmentStatus.completed},
+  };
+
+  /// Lets a visitor see the app as each role without any account.
+  void switchRole(UserRole role) {
+    if (_user == null) throw StateError('Enter demo mode first.');
+    _user = DemoData.userFor(role);
+    _userChanges.add(_user);
+  }
+
+  int _indexOf(String appointmentId) {
+    final index = _appointments.indexWhere((a) => a.id == appointmentId);
+    if (index < 0) throw const ClinicActionException('Appointment not found.');
+    return index;
+  }
+
+  @override
+  Future<void> updateAppointmentStatus(
+    String appointmentId,
+    AppointmentStatus status,
+  ) async {
+    final index = _indexOf(appointmentId);
+    final current = _appointments[index];
+    if (!(_transitions[current.status]?.contains(status) ?? false)) {
+      throw ClinicActionException(
+        'Cannot move an appointment from ${statusLabel(current.status)} '
+        'to ${statusLabel(status)}.',
+      );
+    }
+    _appointments[index] = Appointment(
+      id: current.id,
+      number: current.number,
+      doctor: current.doctor,
+      service: current.service,
+      date: current.date,
+      startTime: current.startTime,
+      status: status,
+      patientName: current.patientName,
+    );
+  }
+
+  @override
+  Future<void> saveConsultation({
+    required String appointmentId,
+    required String notes,
+    required String diagnosis,
+  }) async {
+    final status = _appointments[_indexOf(appointmentId)].status;
+    if (status != AppointmentStatus.checkedIn &&
+        status != AppointmentStatus.inConsultation) {
+      throw const ClinicActionException(
+        'The patient must be checked in before a consultation is recorded.',
+      );
+    }
+    // Demo notes are deliberately not kept.
+  }
+
+  @override
+  Future<void> recordPayment({
+    required String appointmentId,
+    required String paymentId,
+    required double amount,
+    required String method,
+  }) async {
+    _indexOf(appointmentId);
+    if (amount <= 0) {
+      throw const ClinicActionException('Payment amount must be positive.');
+    }
+    _paymentIds.add(paymentId);
+  }
+
+  @override
+  Future<void> addDoctor({
+    required String name,
+    required String specialty,
+    required int durationMinutes,
+  }) async {
+    _doctors.add(Doctor(
+      id: 'DEMO-DOC-${_doctors.length + 1}',
+      name: name,
+      specialty: specialty,
+      durationMinutes: durationMinutes,
+    ));
+  }
+
+  @override
+  Future<void> addService({required String name, required double price}) async {
+    _services.add(MedicalService(
+      id: 'DEMO-SERVICE-${_services.length + 1}',
+      name: name,
+      price: price,
+    ));
+  }
   AppUser? _user;
   final _userChanges = StreamController<AppUser?>.broadcast();
 
@@ -411,6 +610,13 @@ class DemoClinicRepository implements ClinicRepository {
   Future<void> signInAsDemoGuest() async {
     _user = DemoData.user;
     _byRequestId.clear();
+    _paymentIds.clear();
+    _doctors
+      ..clear()
+      ..addAll(DemoData.doctors);
+    _services
+      ..clear()
+      ..addAll(DemoData.services);
     _appointments
       ..clear()
       ..addAll(DemoData.appointments());
@@ -430,14 +636,20 @@ class DemoClinicRepository implements ClinicRepository {
   }
 
   @override
-  Future<List<Doctor>> getDoctors() async => DemoData.doctors;
+  Future<List<Doctor>> getDoctors() async => List.of(_doctors);
 
   @override
-  Future<List<MedicalService>> getServices() async => DemoData.services;
+  Future<List<MedicalService>> getServices() async => List.of(_services);
 
   @override
-  Future<List<Appointment>> getAppointments({String? patientId}) async =>
-      List.unmodifiable(_appointments);
+  Future<List<Appointment>> getAppointments({String? patientId}) async {
+    final user = _user;
+    return List.unmodifiable(_appointments.where((a) => switch (user?.role) {
+          UserRole.patient => a.patientName == user!.name,
+          UserRole.doctor => a.doctor.id == DemoData.doctors.first.id,
+          _ => true,
+        }));
+  }
 
   @override
   Future<Appointment> createAppointment({
