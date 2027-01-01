@@ -31,6 +31,8 @@ const tx = {
       .map(snap) }
     : snap(r.path)),
   set: (r, data) => store.set(r.path, data),
+  update: (r, data) => store.set(r.path, { ...store.get(r.path), ...data }),
+  delete: (r) => store.delete(r.path),
 };
 const db = {
   collection: (n) => col(n),
@@ -48,7 +50,7 @@ Module._load = function (request, ...rest) {
   if (request === 'firebase-functions/v2/https') return { HttpsError, onCall: (handler) => handler };
   return load.call(this, request, ...rest);
 };
-const { createAppointment, recordPayment, updateGuestProfile } = require('../lib/index.js');
+const { cancelAppointment, createAppointment, recordPayment, rescheduleAppointment, updateGuestProfile } = require('../lib/index.js');
 
 const year = new Date().getUTCFullYear() + 1;
 const booking = (over = {}) => ({
@@ -142,4 +144,49 @@ test('a payment retried with the same ID is recorded once', async () => {
   await pay();
   await pay();
   assert.equal([...store.keys()].filter((k) => k.startsWith('clinics/c/payments/')).length, 1);
+});
+
+const as = (fn, uid, data) => fn({ auth: { uid, token: {} }, data: { clinicId: 'c', ...data } });
+const second = (over) => book(booking({ patientId: 'p2', requestId: 'request-0000-0000-0002', ...over }), 'p2');
+
+test('cancelling frees the time and can be retried', async () => {
+  const { appointmentId } = await book(booking());
+  await as(cancelAppointment, 'p1', { appointmentId });
+  await as(cancelAppointment, 'p1', { appointmentId });
+  await second();
+  assert.equal(appointments().length, 2);
+});
+
+test('a patient cannot touch another patient\'s appointment', async () => {
+  const { appointmentId } = await book(booking());
+  await assert.rejects(as(cancelAppointment, 'p2', { appointmentId }), { code: 'not-found' });
+  await assert.rejects(
+    as(rescheduleAppointment, 'p2', { appointmentId, appointmentDate: `${year}-01-11`, startTime: '10:00' }),
+    { code: 'not-found' },
+  );
+});
+
+test('rescheduling releases the old time and holds the new one', async () => {
+  const { appointmentId } = await book(booking());
+  const move = { appointmentId, appointmentDate: `${year}-01-10`, startTime: '11:00' };
+  await as(rescheduleAppointment, 'p1', move);
+  await as(rescheduleAppointment, 'p1', move);
+  await assert.rejects(second({ startTime: '11:00' }), { code: 'already-exists' });
+  await second({ startTime: '10:00' });
+  assert.equal(store.get(`clinics/c/appointments/${appointmentId}`).endTime, '11:30');
+});
+
+test('a visit can move to a time that overlaps its own current one', async () => {
+  const { appointmentId } = await book(booking());
+  await as(rescheduleAppointment, 'p1', { appointmentId, appointmentDate: `${year}-01-10`, startTime: '10:15' });
+  const locks = [...store.keys()].filter((k) => k.startsWith('clinics/c/appointment_slots/'));
+  assert.equal(locks.length, 30);
+});
+
+test('rescheduling onto another booking or into the past is refused', async () => {
+  const { appointmentId } = await book(booking());
+  await second({ startTime: '11:00' });
+  const move = (appointmentDate, startTime) => as(rescheduleAppointment, 'p1', { appointmentId, appointmentDate, startTime });
+  await assert.rejects(move(`${year}-01-10`, '11:00'), { code: 'already-exists' });
+  await assert.rejects(move('2001-01-01', '10:00'), { code: 'failed-precondition' });
 });

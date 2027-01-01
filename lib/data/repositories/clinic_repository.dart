@@ -66,6 +66,12 @@ abstract interface class ClinicRepository {
     required String startTime,
     required String requestId,
   });
+  Future<void> cancelAppointment(String appointmentId);
+  Future<void> rescheduleAppointment(
+    String appointmentId, {
+    required DateTime date,
+    required String startTime,
+  });
   Future<void> updateAppointmentStatus(
     String appointmentId,
     AppointmentStatus status,
@@ -432,6 +438,51 @@ class FirebaseClinicRepository implements ClinicRepository {
     );
   }
 
+  /// Both changes are safe to retry: the server treats a repeat as success.
+  Future<void> _changeAppointment(String name, Map<String, dynamic> data) async {
+    final user = _currentUser;
+    if (user == null) throw StateError('Sign in required.');
+    try {
+      await FirebaseFunctions.instance
+          .httpsCallable(
+            name,
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+          )
+          .call({'clinicId': user.clinicId, ...data});
+    } on FirebaseFunctionsException catch (e) {
+      switch (e.code) {
+        case 'already-exists':
+          throw const SlotConflictException();
+        case 'invalid-argument' ||
+              'failed-precondition' ||
+              'permission-denied' ||
+              'not-found' ||
+              'unauthenticated':
+          throw BookingRejectedException(e.message ?? 'The change was refused.');
+        default:
+          throw const BookingUnconfirmedException();
+      }
+    }
+  }
+
+  @override
+  Future<void> cancelAppointment(String appointmentId) =>
+      _changeAppointment('cancelAppointment', {'appointmentId': appointmentId});
+
+  @override
+  Future<void> rescheduleAppointment(
+    String appointmentId, {
+    required DateTime date,
+    required String startTime,
+  }) =>
+      _changeAppointment('rescheduleAppointment', {
+        'appointmentId': appointmentId,
+        'appointmentDate': '${date.year.toString().padLeft(4, '0')}-'
+            '${date.month.toString().padLeft(2, '0')}-'
+            '${date.day.toString().padLeft(2, '0')}',
+        'startTime': startTime,
+      });
+
   Future<void> _staffCall(String name, Map<String, dynamic> data) async {
     final user = _currentUser;
     if (user == null) throw StateError('Sign in required.');
@@ -529,6 +580,59 @@ class DemoClinicRepository implements ClinicRepository {
     final index = _appointments.indexWhere((a) => a.id == appointmentId);
     if (index < 0) throw const ClinicActionException('Appointment not found.');
     return index;
+  }
+
+  Appointment _scheduled(String appointmentId) {
+    final appointment = _appointments[_indexOf(appointmentId)];
+    if (appointment.status != AppointmentStatus.scheduled) {
+      throw const BookingRejectedException(
+        'Only a scheduled appointment can be changed.',
+      );
+    }
+    return appointment;
+  }
+
+  @override
+  Future<void> cancelAppointment(String appointmentId) async {
+    final current = _appointments[_indexOf(appointmentId)];
+    if (current.status == AppointmentStatus.cancelled) return;
+    _scheduled(appointmentId);
+    await updateAppointmentStatus(appointmentId, AppointmentStatus.cancelled);
+  }
+
+  @override
+  Future<void> rescheduleAppointment(
+    String appointmentId, {
+    required DateTime date,
+    required String startTime,
+  }) async {
+    final current = _scheduled(appointmentId);
+    int minutes(String time) {
+      final parts = time.split(':');
+      return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+    }
+
+    final start = minutes(startTime);
+    final taken = _appointments.any((a) =>
+        a.id != appointmentId &&
+        a.doctor.id == current.doctor.id &&
+        a.status != AppointmentStatus.cancelled &&
+        a.date.year == date.year &&
+        a.date.month == date.month &&
+        a.date.day == date.day &&
+        start < minutes(a.startTime) + a.doctor.durationMinutes &&
+        minutes(a.startTime) < start + current.doctor.durationMinutes);
+    if (taken) throw const SlotConflictException();
+    _appointments[_indexOf(appointmentId)] = Appointment(
+      id: current.id,
+      number: current.number,
+      doctor: current.doctor,
+      service: current.service,
+      date: date,
+      startTime: startTime,
+      status: current.status,
+      patientName: current.patientName,
+    );
   }
 
   @override

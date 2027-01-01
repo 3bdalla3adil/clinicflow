@@ -173,12 +173,7 @@ class _BookingPageState extends ConsumerState<BookingPage> {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: [
-              '09:00',
-              '10:00',
-              '11:00',
-              '14:00',
-            ]
+            children: bookingTimes
                 .map<Widget>(
                   (x) => ChoiceChip(
                     label: Text(x),
