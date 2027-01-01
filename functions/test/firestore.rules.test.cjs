@@ -6,7 +6,7 @@ const {
   assertFails,
   assertSucceeds,
 } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc } = require('firebase/firestore');
+const { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, where } = require('firebase/firestore');
 
 const projectId = 'clinicflow-rules-test';
 let testEnv;
@@ -119,4 +119,12 @@ test('even clinic admins cannot bypass audited catalog callables', async () => {
   await assertFails(updateDoc(doc(db, 'clinics/clinic-a/doctors/doc-1'), {
     specialty: 'Cardiology',
   }));
+});
+
+test('a doctor can list only by their own doctor record', async () => {
+  const appointments = collection(signedIn('doctor-1'), 'clinics/clinic-a/appointments');
+  await assertSucceeds(getDocs(query(appointments, where('doctorId', '==', 'doc-1'))));
+  await assertSucceeds(getDocs(query(appointments, where('doctorId', '==', 'doctor-1'))));
+  await assertFails(getDocs(query(appointments, where('doctorId', '==', 'doc-2'))));
+  await assertFails(getDocs(appointments));
 });

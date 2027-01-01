@@ -95,13 +95,42 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     }
   }
 
+  Future<bool> _confirmGuestSignOut() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Sign out of guest session?'),
+        content: const Text(
+          'Unless you have linked an email and password, you will permanently '
+          'lose access to your appointments on this account.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Stay signed in'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _signOut() async {
+    final isGuest =
+        ref.read(currentUserProvider).valueOrNull?.isGuest ?? false;
+    if (isGuest && !await _confirmGuestSignOut()) return;
+    if (!mounted) return;
+    final wasDemo = ref.read(demoModeProvider);
     await ref.read(clinicRepositoryProvider).signOut();
     ref.read(demoModeProvider.notifier).state = false;
     ref.invalidate(currentUserProvider);
     ref.invalidate(appointmentsProvider);
     if (!mounted) return;
-    context.go('/login');
+    context.go(wasDemo ? '/' : '/login');
   }
 
   @override

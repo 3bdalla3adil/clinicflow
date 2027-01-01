@@ -1,42 +1,40 @@
-import 'package:cloud_functions/cloud_functions.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/payment_request_ids.dart';
 import '../../core/providers.dart';
 import '../../data/models/models.dart';
+import '../../data/repositories/clinic_repository.dart';
 import '../../shared/widgets/status_badge.dart';
 
 class StaffWorkspacePage extends ConsumerWidget {
   const StaffWorkspacePage({super.key});
 
-  Future<void> _call(
+  /// Returns true once the change is confirmed.
+  Future<bool> _run(
     BuildContext context,
     WidgetRef ref,
-    String functionName,
-    Map<String, dynamic> data,
+    Future<void> Function(ClinicRepository repository) action,
   ) async {
+    String message = 'Changes saved successfully.';
+    var saved = false;
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      await FirebaseFunctions.instance.httpsCallable(functionName).call(data);
+      await action(ref.read(clinicRepositoryProvider));
+      saved = true;
+      if (!context.mounted) return saved;
       ref.invalidate(appointmentsProvider);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Changes saved successfully.')),
-        );
-      }
-    } on FirebaseFunctionsException catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message ?? 'The operation was rejected.')),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to save changes: $e')),
-        );
-      }
+      ref.invalidate(doctorsProvider);
+      ref.invalidate(servicesProvider);
+    } on ClinicActionException catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'Unable to save changes. Please try again.';
     }
+    if (context.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    }
+    return saved;
   }
 
   Future<void> _consult(
@@ -97,12 +95,17 @@ class StaffWorkspacePage extends ConsumerWidget {
       diagnosis.dispose();
       return;
     }
-    await _call(context, ref, 'saveConsultation', {
-      'clinicId': user.clinicId,
-      'appointmentId': appointment.id,
-      'notes': notes.text.trim(),
-      'diagnosis': diagnosis.text.trim(),
-    });
+    final noteText = notes.text.trim();
+    final diagnosisText = diagnosis.text.trim();
+    await _run(
+      context,
+      ref,
+      (repository) => repository.saveConsultation(
+        appointmentId: appointment.id,
+        notes: noteText,
+        diagnosis: diagnosisText,
+      ),
+    );
     notes.dispose();
     diagnosis.dispose();
   }
@@ -162,14 +165,19 @@ class StaffWorkspacePage extends ConsumerWidget {
           );
         }
       } else {
-        final paymentId = FirebaseFirestore.instance.collection('_paymentRequests').doc().id;
-        await _call(context, ref, 'recordPayment', {
-          'clinicId': user.clinicId,
-          'appointmentId': appointment.id,
-          'paymentId': paymentId,
-          'amount': parsed,
-          'method': method,
-        });
+        final requestIds = ref.read(paymentRequestIdsProvider);
+        final paymentId = requestIds.idFor(appointment.id, parsed, method);
+        final saved = await _run(
+          context,
+          ref,
+          (repository) => repository.recordPayment(
+            appointmentId: appointment.id,
+            paymentId: paymentId,
+            amount: parsed,
+            method: method,
+          ),
+        );
+        if (saved) requestIds.confirm(appointment.id, parsed, method);
       }
     }
     amount.dispose();
@@ -254,13 +262,15 @@ class StaffWorkspacePage extends ConsumerWidget {
       ),
     );
     if (saved == true && context.mounted) {
-      await _saveCatalog(context, ref, 'saveDoctor', {
-        'clinicId': user.clinicId,
-        'name': name.text.trim(),
-        'specialty': specialty.text.trim(),
-        'durationMinutes': int.parse(duration.text),
-      });
-      ref.invalidate(doctorsProvider);
+      await _run(
+        context,
+        ref,
+        (repository) => repository.addDoctor(
+          name: name.text.trim(),
+          specialty: specialty.text.trim(),
+          durationMinutes: int.parse(duration.text),
+        ),
+      );
     }
     name.dispose(); specialty.dispose(); duration.dispose();
   }
@@ -295,46 +305,20 @@ class StaffWorkspacePage extends ConsumerWidget {
       ),
     );
     if (saved == true && context.mounted) {
-      await _saveCatalog(context, ref, 'saveMedicalService', {
-        'clinicId': user.clinicId,
-        'name': name.text.trim(),
-        'price': double.parse(price.text),
-      });
-      ref.invalidate(servicesProvider);
+      await _run(
+        context,
+        ref,
+        (repository) => repository.addService(
+          name: name.text.trim(),
+          price: double.parse(price.text),
+        ),
+      );
     }
     name.dispose(); price.dispose();
   }
 
   String? _requiredField(String? value) =>
       value == null || value.trim().isEmpty ? 'This field is required' : null;
-
-  Future<void> _saveCatalog(
-    BuildContext context,
-    WidgetRef ref,
-    String functionName,
-    Map<String, dynamic> data,
-  ) async {
-    try {
-      await FirebaseFunctions.instance.httpsCallable(functionName).call(data);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Clinic catalog saved successfully.')),
-        );
-      }
-    } on FirebaseFunctionsException catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message ?? 'The catalog update was rejected.')),
-        );
-      }
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to save the clinic catalog.')),
-        );
-      }
-    }
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -344,6 +328,21 @@ class StaffWorkspacePage extends ConsumerWidget {
     }
 
     final isPatient = user.role == UserRole.patient;
+    // The security rules do not let accountants read appointments.
+    if (user.role == UserRole.accountant) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Accountant workspace')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'A billing view for accountants is not available yet.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(isPatient ? 'My appointments' : '${user.role.name[0].toUpperCase()}${user.role.name.substring(1)} workspace'),
@@ -367,7 +366,17 @@ class StaffWorkspacePage extends ConsumerWidget {
         ),
         data: (appointments) {
           if (appointments.isEmpty) {
-            return const Center(child: Text('No appointments found.'));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  user.role == UserRole.doctor
+                      ? 'No appointments found. If you expect some, ask an administrator to link your account to your doctor profile.'
+                      : 'No appointments found.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            );
           }
           return ListView.separated(
             padding: const EdgeInsets.all(16),
@@ -379,9 +388,7 @@ class StaffWorkspacePage extends ConsumerWidget {
               if (user.role == UserRole.reception || user.role == UserRole.admin) {
                 if (appointment.status == AppointmentStatus.scheduled) {
                   actions.add(OutlinedButton.icon(
-                    onPressed: () => _call(context, ref, 'updateAppointmentStatus', {
-                      'clinicId': user.clinicId, 'appointmentId': appointment.id, 'status': 'checkedIn',
-                    }),
+                    onPressed: () => _run(context, ref, (repository) => repository.updateAppointmentStatus(appointment.id, AppointmentStatus.checkedIn)),
                     icon: const Icon(Icons.how_to_reg), label: const Text('Check in'),
                   ));
                 }
@@ -391,9 +398,7 @@ class StaffWorkspacePage extends ConsumerWidget {
               if (user.role == UserRole.doctor) {
                 if (appointment.status == AppointmentStatus.checkedIn) {
                   actions.add(OutlinedButton.icon(
-                    onPressed: () => _call(context, ref, 'updateAppointmentStatus', {
-                      'clinicId': user.clinicId, 'appointmentId': appointment.id, 'status': 'inConsultation',
-                    }),
+                    onPressed: () => _run(context, ref, (repository) => repository.updateAppointmentStatus(appointment.id, AppointmentStatus.inConsultation)),
                     icon: const Icon(Icons.medical_services_outlined), label: const Text('Start consultation'),
                   ));
                 }
@@ -403,9 +408,7 @@ class StaffWorkspacePage extends ConsumerWidget {
                     icon: const Icon(Icons.note_alt_outlined), label: const Text('Clinical notes'),
                   ));
                   actions.add(OutlinedButton.icon(
-                    onPressed: () => _call(context, ref, 'updateAppointmentStatus', {
-                      'clinicId': user.clinicId, 'appointmentId': appointment.id, 'status': 'completed',
-                    }),
+                    onPressed: () => _run(context, ref, (repository) => repository.updateAppointmentStatus(appointment.id, AppointmentStatus.completed)),
                     icon: const Icon(Icons.check_circle_outline), label: const Text('Complete'),
                   ));
                 }
@@ -427,6 +430,10 @@ class StaffWorkspacePage extends ConsumerWidget {
                         StatusBadge(appointment.status),
                       ]),
                       const SizedBox(height: 8),
+                      if (!isPatient)
+                        Text(
+                          'Patient: ${appointment.patientName.isEmpty ? 'Name not recorded' : appointment.patientName}',
+                        ),
                       Text('Doctor: ${appointment.doctor.name}'),
                       Text('Date: ${appointment.date.day.toString().padLeft(2, '0')}/${appointment.date.month.toString().padLeft(2, '0')}/${appointment.date.year} · ${appointment.startTime}'),
                       Text('Reference: ${appointment.number}'),

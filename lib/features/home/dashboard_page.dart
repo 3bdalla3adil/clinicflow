@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/providers.dart';
 import '../../data/models/models.dart';
+import '../../data/repositories/clinic_repository.dart';
 
 class DashboardPage extends ConsumerWidget {
   const DashboardPage({super.key});
@@ -46,6 +47,35 @@ class DashboardPage extends ConsumerWidget {
             style: Theme.of(context).textTheme.bodyLarge,
           ),
           const SizedBox(height: 24),
+          if (ref.watch(demoModeProvider)) ...[
+            const Text('Try the demo as'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final option in const [
+                  UserRole.patient,
+                  UserRole.reception,
+                  UserRole.doctor,
+                  UserRole.admin,
+                ])
+                  ChoiceChip(
+                    label: Text(
+                      '${option.name[0].toUpperCase()}${option.name.substring(1)}',
+                    ),
+                    selected: role == option,
+                    onSelected: (_) {
+                      final repository = ref.read(clinicRepositoryProvider);
+                      if (repository is DemoClinicRepository) {
+                        repository.switchRole(option);
+                      }
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+          ],
           Card(
             child: Padding(
               padding: const EdgeInsets.all(20),

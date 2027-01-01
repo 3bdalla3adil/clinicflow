@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../app/router.dart';
 import '../../core/providers.dart';
 
 class DemoBanner extends ConsumerWidget {
@@ -31,12 +31,12 @@ class DemoBanner extends ConsumerWidget {
               ),
               TextButton(
                 onPressed: () async {
+                  final router = ref.read(routerProvider);
                   await ref.read(clinicRepositoryProvider).signOut();
                   ref.read(demoModeProvider.notifier).state = false;
                   ref.invalidate(currentUserProvider);
                   ref.invalidate(appointmentsProvider);
-                  if (!context.mounted) return;
-                  context.go('/login');
+                  router.go('/');
                 },
                 style: TextButton.styleFrom(
                   foregroundColor: Colors.white,

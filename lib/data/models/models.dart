@@ -45,16 +45,19 @@ class MedicalService {
 }
 
 class Appointment {
-  const Appointment({required this.id,required this.number,required this.doctor,required this.service,required this.date,required this.startTime,required this.status});
-  final String id,number,startTime; final Doctor doctor; final MedicalService service; final DateTime date; final AppointmentStatus status;
+  const Appointment({required this.id,required this.number,required this.doctor,required this.service,required this.date,required this.startTime,required this.status,this.patientName=''});
+  final String id,number,startTime,patientName; final Doctor doctor; final MedicalService service; final DateTime date; final AppointmentStatus status;
   factory Appointment.fromDocument(QueryDocumentSnapshot<Map<String,dynamic>> doc){
     final d=doc.data();
     return Appointment(
       id:doc.id,number:(d['number'] as String?)??doc.id,
       doctor:Doctor.fromMap((d['doctorId'] as String?)??'',(d['doctor'] as Map<String,dynamic>?)??{}),
       service:MedicalService.fromMap((d['serviceId'] as String?)??'',(d['service'] as Map<String,dynamic>?)??{}),
-      date:(d['date'] as Timestamp?)?.toDate()??DateTime.now(),
+      // The calendar date as booked; the timestamp is UTC midnight and would
+      // show as the previous day west of UTC.
+      date:DateTime.tryParse((d['appointmentDate'] as String?)??'')??((d['date'] as Timestamp?)?.toDate())??DateTime.now(),
       startTime:(d['startTime'] as String?)??'',
+      patientName:(d['patientName'] as String?)??'',
       status:AppointmentStatus.values.firstWhere((s)=>s.name==d['status'],orElse:()=>AppointmentStatus.scheduled),
     );
   }
@@ -66,3 +69,6 @@ String statusLabel(AppointmentStatus s)=>switch(s){
   AppointmentStatus.inConsultation=>'In consultation', AppointmentStatus.completed=>'Completed',
   AppointmentStatus.cancelled=>'Cancelled', AppointmentStatus.noShow=>'No show'
 };
+
+/// Start times offered when booking or moving a visit.
+const bookingTimes = ['09:00', '10:00', '11:00', '14:00'];

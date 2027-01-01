@@ -38,6 +38,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             _emailController.text.trim(),
             _passwordController.text,
           );
+      // Restart the session stream in case an earlier load error ended it.
+      ref.invalidate(currentUserProvider);
       if (!mounted) return;
       context.go('/dashboard');
     } catch (error) {
@@ -195,6 +197,12 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       ),
                     ),
                     const SizedBox(height: 16),
+                    TextButton(
+                      onPressed:
+                          _loading ? null : () => context.push('/register'),
+                      child: const Text('Create a patient account'),
+                    ),
+                    const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: _loading ? null : () => context.push('/guest'),
                       icon: const Icon(Icons.person_outline),
